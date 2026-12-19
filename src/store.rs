@@ -136,13 +136,13 @@ impl Store {
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let records: Vec<Account> = read_json(&self.registry)
-            .context("Invalid account list. Check agyq list.")?
+            .context("Cannot read accounts.json. Restore the file or run agyq purge to clear local data.")?
             .unwrap_or_default();
         let mut seen = HashSet::new();
         for account in &records {
             ensure!(
                 valid_email(&account.email) && seen.insert(account.email.to_lowercase()),
-                "Invalid account list. Check agyq list."
+                "Invalid accounts.json. Restore the file or run agyq purge to clear local data."
             );
         }
         Ok(records)
@@ -212,12 +212,17 @@ fn private_dir(path: &Path) -> io::Result<()> {
         .create(path)
 }
 
-pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
-        Ok(data) => Ok(Some(serde_json::from_slice(&data)?)),
+        Ok(data) => Ok(Some(data)),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err.into()),
+        Err(err) => Err(err),
     }
+}
+
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    let bytes = read_bytes(path)?;
+    Ok(bytes.as_deref().map(serde_json::from_slice).transpose()?)
 }
 
 pub fn write_json(path: &Path, data: &(impl Serialize + ?Sized)) -> Result<()> {

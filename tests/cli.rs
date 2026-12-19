@@ -53,6 +53,22 @@ impl Sandbox {
         serde_json::from_slice(&fs::read(&self.settings).unwrap()).unwrap()
     }
 
+    fn registry(&self) -> PathBuf {
+        #[cfg(target_os = "macos")]
+        let data = self.home.join("Library/Application Support");
+        #[cfg(not(target_os = "macos"))]
+        let data = self.home.join(".local/share");
+        data.join("agyq/accounts.json")
+    }
+
+    fn cache(&self) -> PathBuf {
+        #[cfg(target_os = "macos")]
+        let cache = self.home.join("Library/Caches");
+        #[cfg(not(target_os = "macos"))]
+        let cache = self.home.join(".cache");
+        cache.join("agyq")
+    }
+
     fn list(&self) -> String {
         self.run(&["--offline"], "")
     }
@@ -194,11 +210,7 @@ fn reset_is_a_view_until_a_fresh_measurement_arrives() {
         quota[key] = json!({"remaining_fraction":0.01,"reset_time":"2020-01-01T00:00:00Z"});
     }
     s.capture(quota);
-    #[cfg(target_os = "macos")]
-    let cache = s.home.join("Library/Caches/agyq");
-    #[cfg(not(target_os = "macos"))]
-    let cache = s.home.join(".cache/agyq");
-    let snapshot = fs::read_dir(cache)
+    let snapshot = fs::read_dir(s.cache())
         .unwrap()
         .map(|f| f.unwrap().path())
         .find(|p| p.extension().is_some_and(|e| e == "json"))
@@ -229,6 +241,10 @@ fn reset_is_a_view_until_a_fresh_measurement_arrives() {
 #[test]
 fn mock_login_from_path_and_offline_mode() {
     let s = Sandbox::new();
+    let other = s.home.join(".local/bin/agy");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "#!/bin/sh\necho 'Signed in as other@example.org'\n").unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
     let mock = s.home.join("agy");
     fs::write(&mock,"#!/bin/sh\n[ \"$*\" = 'login --status' ] || exit 1\necho 'Signed in as alice@example.org'\n").unwrap();
     fs::set_permissions(&mock, fs::Permissions::from_mode(0o700)).unwrap();
@@ -252,6 +268,57 @@ fn mock_login_from_path_and_offline_mode() {
     assert!(s.list().contains("[ACTIVE]"));
     fs::remove_file(login).unwrap();
     assert!(!s.list().contains("[ACTIVE]"));
+    assert!(s.run(&["add"], "").contains("other@example.org"));
+}
+
+#[test]
+fn purge_handles_a_damaged_registry_after_confirmation() {
+    let s = Sandbox::new();
+    s.run(&["add", EMAIL], "");
+    s.capture(json!({"gemini-5h":{"remaining_fraction":0.25}}));
+    fs::write(s.registry(), "[").unwrap();
+    let active = s.cache().join("active.json");
+    fs::write(&active, "{}").unwrap();
+    s.run(&["purge"], "n\n");
+    assert!(s.registry().exists() && active.exists());
+    s.run(&["purge"], "y\n");
+    assert!(!s.registry().exists() && !active.exists());
+    assert_eq!(fs::read_dir(s.cache()).unwrap().count(), 1); // Shared lock
+}
+
+#[test]
+fn new_registration_starts_fresh_even_if_the_old_cache_survived() {
+    let s = Sandbox::new();
+    s.run(&["add", EMAIL], "");
+    let quota = json!({"gemini-5h":{"remaining_fraction":0.25}});
+    s.capture(quota.clone());
+    fs::remove_file(s.registry()).unwrap();
+    s.run(&["add", EMAIL], "");
+    assert!(s.list().contains("Waiting"));
+    s.capture(quota);
+    s.run(&["add", EMAIL], "");
+    assert!(s.list().contains("75%"));
+}
+
+#[test]
+fn restore_preserves_edits_to_other_status_line_options() {
+    let s = Sandbox::new();
+    for previous in [
+        json!({}),
+        json!({"statusLine":{"command":"cat","padding":2}}),
+    ] {
+        fs::write(&s.settings, previous.to_string()).unwrap();
+        s.run(&["setup"], "");
+        let mut updated = s.settings();
+        updated["statusLine"]["padding"] = json!(1);
+        updated["statusLine"]["enabled"] = json!(false);
+        fs::write(&s.settings, updated.to_string()).unwrap();
+        s.run(&["setup", "--remove"], "");
+        let mut expected = previous;
+        expected["statusLine"]["padding"] = json!(1);
+        expected["statusLine"]["enabled"] = json!(false);
+        assert_eq!(s.settings(), expected);
+    }
 }
 
 #[test]

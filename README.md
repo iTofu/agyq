@@ -30,7 +30,7 @@ To build from a checkout with Rust 1.80 or later, run `cargo install --locked --
 | `agyq add` | Register the account reported by `agy login --status` |
 | `agyq add alex@example.com` | Register an email offline. Capture starts with the next matching event |
 | `agyq rm 1` or `agyq rm alex@example.com` | Confirm removal of one account and its snapshot. Numbers close up automatically |
-| `agyq purge` | Confirm removal of all registered accounts, quota snapshots and cached sign-in status |
+| `agyq purge` | Confirm removal of all registered accounts, quota snapshots and cached sign-in status, even if the account list is damaged |
 | `agyq setup --dry-run` | Preview the status line integration |
 | `agyq setup --remove` | Restore the previous status line. Also accepts `--dry-run` |
 
@@ -46,14 +46,14 @@ To build from a checkout with Rust 1.80 or later, run `cargo install --locked --
 
 `agyq setup` updates `~/.gemini/antigravity-cli/settings.json` and writes a private `agyq-statusline.sh` beside it. The wrapper passes the original input to an existing command and preserves its output. With no custom command, it requests the built-in display alongside capture. Setup can be repeated after moving the binary. It stops on conflicting edits, symlinks or a disabled status line.
 
-If you already send the event to `agyq capture` in your own status line, skip setup. Capture accepts JSON on stdin and runs only when AGY invokes it. There is no daemon or quota polling. Only registered addresses are recorded. The collector saves the email, optional plan, quota readings, reset times and capture time. Your previous status line command stays in the local wrapper for restoration.
+If you already send the event to `agyq capture` in your own status line, skip setup. Capture accepts JSON on stdin and runs only when AGY invokes it. There is no daemon or quota polling. Only registered addresses are recorded. The collector saves the email, optional plan, quota readings, reset times and capture time. Your previous status line command stays in the local wrapper for restoration. Removal preserves later changes to padding and visibility. If you replaced the command itself, agyq stops before overwriting it.
 
 | Platform | Account list | Snapshots and sign-in cache |
 | --- | --- | --- |
 | macOS | `~/Library/Application Support/agyq/` | `~/Library/Caches/agyq/` |
 | Linux | `$XDG_DATA_HOME/agyq/` (default `~/.local/share/agyq/`) | `$XDG_CACHE_HOME/agyq/` (default `~/.cache/agyq/`) |
 
-These files contain personal information in plaintext. Redact addresses before sharing screenshots. The login check reads file metadata for cache invalidation and delegates identity lookup to `agy login --status`. Use `--offline` to rely on cached identity only.
+These files contain personal information in plaintext. Redact addresses before sharing screenshots. The login check reads file metadata for cache invalidation and delegates identity lookup to `agy login --status`. It looks for `agy` in absolute directories on `PATH`, then falls back to `~/.local/bin/agy`. Use `--offline` to rely on cached identity only.
 
 ## Upgrade or remove
 

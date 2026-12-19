@@ -50,11 +50,17 @@ fn email_from_status(text: &str) -> Option<String> {
 
 impl Store {
     pub fn agy(&self) -> PathBuf {
-        let local = self.home.join(".local/bin/agy");
-        if local.is_file() {
-            return local;
-        }
-        PathBuf::from("agy")
+        // Prefer the CLI selected by the shell. A status line can have a
+        // smaller PATH than the interactive shell, so keep the local fallback.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("agy"))
+            .find(|file| {
+                file.metadata()
+                    .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+            })
+            .unwrap_or_else(|| self.home.join(".local/bin/agy"))
     }
 
     pub fn login_version(&self) -> Option<Version> {

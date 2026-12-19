@@ -30,7 +30,7 @@ agyq add
 | `agyq add` | 登记 `agy login --status` 返回的当前账号 |
 | `agyq add alex@example.com` | 离线登记邮箱，下次收到该账号的状态栏数据时开始记录 |
 | `agyq rm 1` 或 `agyq rm alex@example.com` | 确认后删除单个账号及其快照，其余账号自动连续编号 |
-| `agyq purge` | 确认后清除所有登记、额度快照及登录状态缓存 |
+| `agyq purge` | 确认后清除所有登记、额度快照及登录状态缓存。账号列表损坏时也可以执行 |
 | `agyq setup --dry-run` | 预览状态栏配置变更 |
 | `agyq setup --remove` | 恢复原来的状态栏，也支持 `--dry-run` |
 
@@ -46,14 +46,14 @@ agyq add
 
 `agyq setup` 更新 `~/.gemini/antigravity-cli/settings.json`，并在同一目录创建仅当前用户可读写的 `agyq-statusline.sh`。有自定义状态栏时，脚本会把原始输入传给原命令，并保留它的输出。使用内置状态栏时，脚本会请求同时显示内置状态栏。移动程序后可以重新执行接入命令。遇到配置冲突、符号链接或已禁用的状态栏时，接入会停止。
 
-如果已有脚本将数据传给 `agyq capture`，可跳过接入步骤。采集器从标准输入读取 JSON，随 AGY 状态栏触发，无需常驻进程或主动轮询额度。它只记录已登记账号的邮箱、订阅等级（如有）、额度、重置时间和采集时间。原有状态栏命令保存在本地脚本中，供卸载时恢复。
+如果已有脚本将数据传给 `agyq capture`，可跳过接入步骤。采集器从标准输入读取 JSON，随 AGY 状态栏触发，无需常驻进程或主动轮询额度。它只记录已登记账号的邮箱、订阅等级（如有）、额度、重置时间和采集时间。原有状态栏命令保存在本地脚本中，供卸载时恢复。卸载时会保留后来修改的间距和显示设置。如果你替换了状态栏命令，agyq 会停止操作以保护新命令。
 
 | 系统 | 账号列表 | 额度快照及登录状态缓存 |
 | --- | --- | --- |
 | macOS | `~/Library/Application Support/agyq/` | `~/Library/Caches/agyq/` |
 | Linux | `$XDG_DATA_HOME/agyq/`，默认 `~/.local/share/agyq/` | `$XDG_CACHE_HOME/agyq/`，默认 `~/.cache/agyq/` |
 
-文件包含明文个人信息，请在分享截图前遮盖邮箱。登录检查通过文件元数据判断缓存是否失效，随后按需调用 `agy login --status` 确认身份。使用 `--offline` 时只读取本地缓存。
+文件包含明文个人信息，请在分享截图前遮盖邮箱。登录检查通过文件元数据判断缓存是否失效，随后按需调用 `agy login --status` 确认身份。程序优先在 `PATH` 的绝对路径中查找 `agy`，找不到时使用 `~/.local/bin/agy`。使用 `--offline` 时只读取本地缓存。
 
 ## 升级与卸载
 

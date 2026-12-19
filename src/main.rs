@@ -124,6 +124,9 @@ fn add(store: &Store, email: Option<&str>) -> Result<()> {
         println!("Already added as account {}  {}", i + 1, records[i].email);
         return Ok(());
     }
+    // The account registry and OS cache can be restored independently.
+    // A new registration must start at the next event for this address.
+    store::unlink(&store.snapshot_path(email))?;
     records.push(Account {
         email: email.to_owned(),
         added_at: now(),
@@ -187,12 +190,13 @@ fn remove(store: &Store, id: &str) -> Result<()> {
 }
 
 fn purge(store: &Store) -> Result<()> {
-    let before = store.accounts()?;
+    // Compare the original bytes so a damaged registry can still be cleared.
+    let before = store::read_bytes(&store.registry)?;
     if !confirm("Remove all accounts and quota snapshots from agyq?")? {
         return Ok(());
     }
     let _lock = store.lock(true)?;
-    if store.accounts()? != before {
+    if store::read_bytes(&store.registry)? != before {
         bail!("Account list changed. Check agyq list and try again.");
     }
     store.remove_snapshots()?;

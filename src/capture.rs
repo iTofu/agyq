@@ -84,6 +84,10 @@ fn equivalent(old: &Bucket, new: &Bucket, age: f64, observed: f64) -> bool {
     match (old.1, new.1) {
         (None, None) => old.0 == new.0,
         (Some(a), Some(b)) if a.abs_diff(b) <= 2 => {
+            let live = a as f64 > observed;
+            if live != (b as f64 > observed) {
+                return false;
+            }
             if old.0 == new.0 {
                 return true;
             }
@@ -91,12 +95,7 @@ fn equivalent(old: &Bucket, new: &Bucket, age: f64, observed: f64) -> bool {
             let (Some(before), Some(after)) = (old.percent(), new.percent()) else {
                 return false;
             };
-            age < 60.0
-                && a as f64 > observed
-                && b as f64 > observed
-                && before > 0.0
-                && after > before
-                && after <= before + 1.0
+            age < 60.0 && live && before > 0.0 && after > before && after <= before + 1.0
         }
         _ => false,
     }
@@ -147,4 +146,20 @@ pub fn run(passthrough: bool) -> Result<()> {
         }
     }
     write_json(&path, &new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deduplication_never_crosses_a_reset() {
+        let bucket = |reset| Bucket("30.0%".to_string(), Some(reset));
+        let expired = bucket(100);
+        let live = bucket(102);
+        assert!(!equivalent(&expired, &live, 30.0, 100.0));
+        assert!(!equivalent(&live, &expired, 30.0, 100.0));
+        assert!(equivalent(&live, &bucket(101), 30.0, 100.0));
+        assert!(equivalent(&expired, &bucket(99), 30.0, 100.0));
+    }
 }

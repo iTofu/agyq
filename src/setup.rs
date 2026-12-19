@@ -72,6 +72,28 @@ impl Hook {
         status["command"] = json!(command);
         status
     }
+
+    fn restore(&self, config: &mut Value) {
+        // AGY may change padding, enabled or other options while installed.
+        // Restore only the fields that setup still owns.
+        let status = config["statusLine"].as_object_mut().unwrap();
+        let restore_stack = self.command().is_none()
+            && status.get("stack_with_default") == Some(&Value::Bool(true));
+        let mut restore = |key: &str| {
+            if let Some(original) = self.previous.as_ref().and_then(|value| value.get(key)) {
+                status.insert(key.to_owned(), original.clone());
+            } else {
+                status.remove(key);
+            }
+        };
+        restore("command");
+        if restore_stack {
+            restore("stack_with_default");
+        }
+        if self.previous.is_none() && status.is_empty() {
+            config.as_object_mut().unwrap().remove("statusLine");
+        }
+    }
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -144,10 +166,6 @@ pub fn run(store: &Store, flags: &[&str]) -> Result<()> {
                     "Unsupported statusLine. Check the AGY settings."
                 );
                 ensure!(
-                    value["enabled"] != false,
-                    "Enable your status line in AGY before running setup."
-                );
-                ensure!(
                     !value["command"]
                         .as_str()
                         .unwrap_or_default()
@@ -162,21 +180,24 @@ pub fn run(store: &Store, flags: &[&str]) -> Result<()> {
             }
         }
     };
-    let installed = hook.installed(&command);
     // A previous run may have stopped between the two atomic file updates.
     ensure!(
-        status.as_ref() == Some(&installed) || status == hook.previous,
+        linked || status == hook.previous,
         "AGY statusLine changed since setup. Review your settings before retrying."
     );
     if remove {
-        if let Some(previous) = hook.previous.clone() {
-            config["statusLine"] = previous;
-        } else {
-            config.as_object_mut().unwrap().remove("statusLine");
+        if linked {
+            hook.restore(&mut config);
         }
     } else {
+        ensure!(
+            config["statusLine"]["enabled"] != false,
+            "Enable your status line in AGY before running setup."
+        );
         hook.binary = executable()?;
-        config["statusLine"] = installed;
+        if !linked {
+            config["statusLine"] = hook.installed(&command);
+        }
     }
     let update_config = config.get("statusLine") != status.as_ref();
     let rendered = hook.render()?;
