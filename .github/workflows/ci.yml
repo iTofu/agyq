@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths: &code
+      - 'src/**'
+      - 'tests/**'
+      - 'Cargo.*'
+      - 'Makefile'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    paths: *code
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Rust ${{ matrix.rust }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+        rust: [stable]
+        include:
+          - os: ubuntu-24.04
+            rust: '1.80.0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select Rust toolchain
+        env:
+          TOOLCHAIN: ${{ matrix.rust }}
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
+          rustup override set "$TOOLCHAIN"
+      - name: Check formatting and lints
+        if: matrix.rust == '1.80.0'
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - run: make test
+      - run: make build
+      - run: target/release/agyq --version

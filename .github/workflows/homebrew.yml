@@ -1,0 +1,31 @@
+name: Homebrew
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - name: Install from the public tap
+        run: brew install iTofu/tap/agyq
+      - name: Check the installed version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          agyq --version
+          if [[ -n "$RELEASE_TAG" ]]; then
+            test "$(agyq --version)" = "agyq ${RELEASE_TAG#v}"
+          fi
+      - name: Test capture and setup with a sample account
+        run: brew test iTofu/tap/agyq
+      - name: Uninstall
+        run: brew uninstall agyq
