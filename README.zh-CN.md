@@ -73,6 +73,8 @@ brew uninstall agyq
 
 通过 Cargo 安装时，最后一步改用 `cargo uninstall agyq`。
 
-[参与开发](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [MIT 许可证](LICENSE)
+## 致谢
 
-本项目独立开发，终端布局参考了 claude-swap。
+agyq 是独立开发的项目。多账号额度视图的布局灵感来自 [claude-swap](https://github.com/realiti4/claude-swap) 的 `cswap list` 命令。
+
+[参与开发](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [MIT 许可证](LICENSE)

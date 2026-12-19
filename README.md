@@ -71,6 +71,8 @@ brew uninstall agyq
 
 For a Cargo install, use `cargo uninstall agyq` in the last step.
 
-[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+## Acknowledgments
 
-Independent project. The terminal layout draws inspiration from claude-swap.
+agyq is an independent project. The layout of its multi-account quota view was inspired by `cswap list` from [claude-swap](https://github.com/realiti4/claude-swap).
+
+[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
