@@ -1,0 +1,323 @@
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+const BIN: &str = env!("CARGO_BIN_EXE_agyq");
+const EMAIL: &str = "alice@example.org";
+
+struct Sandbox {
+    _temp: TempDir,
+    home: PathBuf,
+    settings: PathBuf,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("Demo's home");
+        let settings = home.join(".gemini/antigravity-cli/settings.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        Self {
+            _temp: temp,
+            home,
+            settings,
+        }
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("COLUMNS", "120")
+            .current_dir(&self.home);
+        cmd
+    }
+
+    fn run(&self, args: &[&str], input: &str) -> String {
+        let output = pipe(self.command(BIN).args(args), input);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn settings(&self) -> Value {
+        serde_json::from_slice(&fs::read(&self.settings).unwrap()).unwrap()
+    }
+
+    fn list(&self) -> String {
+        self.run(&["--offline"], "")
+    }
+
+    fn capture(&self, quota: Value) {
+        let event = json!({"email":EMAIL, "quota":quota});
+        self.run(&["capture"], &event.to_string());
+    }
+
+    fn wait_for_usage(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.list().contains("75%") {
+            assert!(Instant::now() < deadline, "missing status line event");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn pipe(cmd: &mut Command, data: &str) -> Output {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(data.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn setup_and_remove_are_reversible() {
+    let s = Sandbox::new();
+    s.run(&["setup", "--dry-run"], "");
+    assert_eq!(
+        fs::read_dir(s.settings.parent().unwrap()).unwrap().count(),
+        0
+    );
+    s.run(&["setup"], "");
+    let settings = s.settings();
+    assert_eq!(settings["statusLine"]["stack_with_default"], true);
+    assert!(s.run(&["setup"], "").contains("already connected"));
+    s.run(&["add", EMAIL], "");
+    let event = json!({"email":EMAIL,"quota":{"gemini-5h":{"remaining_fraction":0.25}}});
+    let cmd = settings["statusLine"]["command"].as_str().unwrap();
+    let output = pipe(s.command("/bin/sh").args(["-c", cmd]), &event.to_string());
+    assert!(output.status.success() && output.stdout.is_empty());
+    s.wait_for_usage();
+    s.run(&["setup", "--remove", "--dry-run"], "");
+    assert_eq!(s.settings(), settings);
+    s.run(&["setup", "--remove"], "");
+    assert!(!s.settings.exists());
+    s.run(&["setup", "--remove"], "");
+    assert!(s.list().contains("75%"));
+}
+
+#[test]
+fn preserves_existing_output_and_unrelated_settings() {
+    let s = Sandbox::new();
+    let original =
+        json!({"type":"command","command":"printf '%s\\n' 'hello world'; cat","padding":2});
+    fs::write(
+        &s.settings,
+        json!({"statusLine":original,"other":"before"}).to_string(),
+    )
+    .unwrap();
+    s.run(&["setup"], "");
+    let mut config = s.settings();
+    assert_eq!(config["statusLine"]["padding"], 2);
+    s.run(&["add", EMAIL], "");
+    let data = json!({"email":EMAIL,"quota":{"gemini-5h":{"remaining_fraction":0.25}}}).to_string();
+    let cmd = config["statusLine"]["command"].as_str().unwrap();
+    let output = pipe(s.command("/bin/sh").args(["-c", cmd]), &data);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, format!("hello world\n{data}").as_bytes());
+    s.wait_for_usage();
+    config["other"] = json!("after");
+    fs::write(&s.settings, config.to_string()).unwrap();
+    s.run(&["setup", "--remove"], "");
+    assert_eq!(s.settings(), json!({"statusLine":original,"other":"after"}));
+}
+
+#[test]
+fn protects_manual_edits_and_invalid_settings() {
+    let s = Sandbox::new();
+    for bad in ["{", "[]", r#"{"statusLine":{"enabled":false}}"#] {
+        fs::write(&s.settings, bad).unwrap();
+        assert!(!s
+            .command(BIN)
+            .arg("setup")
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert_eq!(fs::read_to_string(&s.settings).unwrap(), bad);
+    }
+    fs::remove_file(&s.settings).unwrap();
+    s.run(&["setup"], "");
+    let edit = json!({"statusLine":{"command":"echo changed"}}).to_string();
+    fs::write(&s.settings, &edit).unwrap();
+    for args in [vec!["setup"], vec!["setup", "--remove"]] {
+        assert!(!s.command(BIN).args(args).output().unwrap().status.success());
+        assert_eq!(fs::read_to_string(&s.settings).unwrap(), edit);
+    }
+}
+
+#[test]
+fn only_registered_accounts_are_captured_and_removal_renumbers() {
+    let s = Sandbox::new();
+    let quota = json!({"gemini-5h":{"remaining_fraction":0.25}});
+    s.capture(quota.clone());
+    s.run(&["add", EMAIL], "");
+    s.run(&["add", "ALICE@example.org"], "");
+    assert!(s.list().contains("Waiting"));
+    s.capture(quota.clone());
+    assert!(s.list().contains("75%"));
+    s.run(&["add", "bob@example.org"], "");
+    s.run(&["rm", "1"], "n\n");
+    assert!(s.list().contains("2  bob"));
+    s.run(&["rm", "1"], "y\n");
+    assert!(s.list().contains("1  bob"));
+    s.capture(quota);
+    s.run(&["add", EMAIL], "");
+    assert!(!s.list().contains("75%"));
+    s.run(&["purge"], "yes\n");
+    assert!(s.list().contains("No accounts"));
+}
+
+#[test]
+fn reset_is_a_view_until_a_fresh_measurement_arrives() {
+    let s = Sandbox::new();
+    s.run(&["add", EMAIL], "");
+    let mut quota = json!({});
+    for key in ["gemini-weekly", "3p-weekly", "gemini-5h", "3p-5h"] {
+        quota[key] = json!({"remaining_fraction":0.01,"reset_time":"2020-01-01T00:00:00Z"});
+    }
+    s.capture(quota);
+    #[cfg(target_os = "macos")]
+    let cache = s.home.join("Library/Caches/agyq");
+    #[cfg(not(target_os = "macos"))]
+    let cache = s.home.join(".cache/agyq");
+    let snapshot = fs::read_dir(cache)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .unwrap();
+    assert_eq!(
+        fs::metadata(&snapshot).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let before = fs::read(&snapshot).unwrap();
+    let usage = s.list();
+    assert_eq!(usage.matches(" 0%").count(), 4);
+    assert!(!usage.contains("reset") && !usage.contains("ahead of pace"));
+    assert_eq!(
+        s.run(&["--remaining", "--offline"], "")
+            .matches("100%")
+            .count(),
+        4
+    );
+    assert_eq!(fs::read(&snapshot).unwrap(), before);
+    s.capture(json!({"gemini-5h":{"remaining_fraction":0.375,"reset_in_seconds":1800}}));
+    assert!(s.list().contains("62.5%"));
+    assert!(s.run(&["--offline", "--remaining"], "").contains("37.5%"));
+    let after = fs::read(&snapshot).unwrap();
+    s.capture(json!({"gemini-5h":{"remaining_fraction":0.375,"reset_in_seconds":1800}}));
+    assert_eq!(fs::read(&snapshot).unwrap(), after);
+}
+
+#[test]
+fn mock_login_from_path_and_offline_mode() {
+    let s = Sandbox::new();
+    let mock = s.home.join("agy");
+    fs::write(&mock,"#!/bin/sh\n[ \"$*\" = 'login --status' ] || exit 1\necho 'Signed in as alice@example.org'\n").unwrap();
+    fs::set_permissions(&mock, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = s
+        .command(BIN)
+        .env("PATH", &s.home)
+        .arg("add")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(s.list().contains(EMAIL));
+    assert!(!s.list().contains("ACTIVE"));
+    let login = s
+        .home
+        .join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
+    fs::write(&login, "").unwrap();
+    let output = s.command(BIN).env("PATH", &s.home).output().unwrap();
+    assert!(String::from_utf8(output.stdout)
+        .unwrap()
+        .contains("[ACTIVE]"));
+    assert!(s.list().contains("[ACTIVE]"));
+    fs::remove_file(login).unwrap();
+    assert!(!s.list().contains("[ACTIVE]"));
+}
+
+#[test]
+fn refuses_to_replace_a_symlink() {
+    let s = Sandbox::new();
+    let other = s.home.join("other.json");
+    fs::write(&other, "{}").unwrap();
+    symlink(&other, &s.settings).unwrap();
+    assert!(!s
+        .command(BIN)
+        .arg("setup")
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(fs::read_to_string(&other).unwrap(), "{}");
+}
+
+#[test]
+fn capture_tolerates_partial_events_and_preserves_original_input() {
+    let s = Sandbox::new();
+    s.run(&["add", EMAIL], "");
+    s.capture(json!({"gemini-5h":{"remaining_fraction":0.25},"other":{"disabled":true,"remaining_amount":30}}));
+    let before = s.list();
+    assert!(before.contains("75%") && !before.contains("other"));
+    for data in [
+        "{bad json\n",
+        "{}",
+        r#"{"email":"alice@example.org","agent_state":"authenticating","quota":{"gemini-5h":{"remaining_fraction":0.5}}}"#,
+    ] {
+        assert_eq!(s.run(&["capture", "--passthrough"], data), data);
+    }
+    assert!(s.list().contains("75%"));
+    s.capture(json!({"gemini-5h":{"remaining_amount":12}}));
+    assert!(s.list().contains("12 units left"));
+}
+
+#[test]
+fn concurrent_events_do_not_recreate_removed_accounts() {
+    let s = Sandbox::new();
+    s.run(&["add", EMAIL], "");
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| s.capture(json!({"gemini-5h":{"remaining_fraction":0.2}})));
+        }
+        s.run(&["rm", EMAIL], "y\n");
+    });
+    assert!(s.list().contains("No accounts"));
+    s.run(&["add", EMAIL], "");
+    assert!(s.list().contains("Waiting"));
+}
+
+#[test]
+fn narrow_terminal_and_weekly_pace() {
+    let s = Sandbox::new();
+    s.run(&["add", EMAIL], "");
+    s.capture(json!({"gemini-weekly":{"remaining_fraction":0.05, "reset_in_seconds":345600}}));
+    for width in ["42", "80", "120"] {
+        let output = s
+            .command(BIN)
+            .arg("--offline")
+            .env("COLUMNS", width)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("95%") && text.contains("(ahead of pace)"));
+        assert_eq!(text.contains('━'), width != "42");
+    }
+}
