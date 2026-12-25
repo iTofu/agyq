@@ -8,28 +8,21 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{key, now, read_json, valid_email, write_json, Account, Store};
+use crate::display::plain;
+use crate::store::{key, now, read_json, unlink, valid_email, write_json, Account, Store};
 
 type Version = (u64, i64, i64);
 
 #[derive(Serialize, Deserialize)]
 struct Login {
-    version: Version,
+    // AGY may keep the sign-in in the system keyring, without a token file.
+    version: Option<Version>,
     checked: f64,
     key: Option<String>,
 }
 
 fn email_from_status(text: &str) -> Option<String> {
-    let mut plain = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.next_if_eq(&'[').is_some() {
-            chars.find(|v| ('@'..='~').contains(v));
-        } else {
-            plain.push(c);
-        }
-    }
-    for line in plain.lines() {
+    for line in plain(text).lines() {
         let mut words = line.split_whitespace();
         if ["signed", "in", "as"]
             .iter()
@@ -49,7 +42,7 @@ fn email_from_status(text: &str) -> Option<String> {
 }
 
 impl Store {
-    pub fn agy(&self) -> PathBuf {
+    fn agy(&self) -> PathBuf {
         // Prefer the CLI selected by the shell. A status line can have a
         // smaller PATH than the interactive shell, so keep the local fallback.
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -116,8 +109,8 @@ impl Store {
         }
     }
 
-    pub fn remember(&self, version: Version, key: Option<String>) {
-        if self.login_version() == Some(version) {
+    pub fn remember(&self, version: Option<Version>, key: Option<String>) {
+        if self.login_version() == version {
             let _ = write_json(
                 &self.active_path(),
                 &Login {
@@ -129,26 +122,31 @@ impl Store {
         }
     }
 
-    pub fn active_key(&self, records: &[Account], offline: bool) -> Option<String> {
+    // The outer None means unknown. Some(None) is a sign-in that is not registered.
+    pub fn cached_active(&self) -> Option<Option<String>> {
+        let cached = read_json::<Login>(&self.active_path()).ok()??;
+        (cached.version == self.login_version() && (0.0..300.0).contains(&(now() - cached.checked)))
+            .then_some(cached.key)
+    }
+
+    // An event from another account may mean a switch, or just an older session.
+    // It never decides who is active, it only makes the next list ask AGY again.
+    pub fn doubt_active(&self, seen: Option<String>) {
+        if self.cached_active().is_some_and(|key| key != seen) {
+            let _ = unlink(&self.active_path());
+        }
+    }
+
+    pub fn check_active(&self, records: &[Account]) -> Option<String> {
         let version = self.login_version();
-        if let Ok(Some(cached)) = read_json::<Login>(&self.active_path()) {
-            if Some(cached.version) == version && (0.0..300.0).contains(&(now() - cached.checked)) {
-                return cached.key;
-            }
-        }
-        if offline {
-            return None;
-        }
-        // Keep the sign-in check outside the lock shared with the collector.
-        let email = self.signed_in_email(3)?;
-        if version != self.login_version() {
-            return None;
-        }
+        // AGY itself allows a slow system keyring five seconds.
+        let email = self.signed_in_email(6)?;
         let active = records
             .iter()
             .any(|r| r.matches(&email))
             .then(|| key(&email));
-        if let (Some(version), Ok(_guard)) = (version, self.lock(true)) {
+        // Keep the sign-in check outside the lock shared with the collector.
+        if let Ok(_guard) = self.lock(true) {
             if self.accounts().is_ok_and(|current| current == records) {
                 self.remember(version, active.clone());
             }

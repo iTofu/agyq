@@ -36,7 +36,7 @@ To build from a checkout with Rust 1.80 or later, run `cargo install --locked --
 
 ## Reading the display
 
-- **ACTIVE** identifies the account reported by AGY. The sign-in result can be cached for five minutes. Signing in and switching accounts are handled by AGY.
+- **ACTIVE** identifies the account reported by AGY. Quotas appear immediately. When the sign-in needs checking, the mark is added once AGY answers, usually within a few seconds. The result is cached for up to five minutes. Signing in and switching accounts are handled by AGY.
 - **updated** is the timestamp of the saved local reading. Listing accounts reads snapshots. An inactive account can remain out of date until you use it again on this machine.
 - **After a reset**, the Gemini and Claude/GPT percentage bars assume 0% used (100% remaining) until the next reading. This local estimate works best on a single device. Activity elsewhere can make it inaccurate. The original snapshot and timestamp are preserved.
 - **ahead of pace** appears after the first 24 hours of a weekly window when usage at capture exceeds the elapsed share of the week by at least 15 percentage points.

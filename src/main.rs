@@ -6,8 +6,7 @@ mod store;
 
 use std::env;
 use std::io::{self, Write};
-use std::os::unix::process::CommandExt;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use anyhow::{bail, ensure, Result};
 use store::{now, valid_email, Account, Store};
@@ -37,10 +36,7 @@ fn main() -> ExitCode {
     let args: Vec<_> = args.iter().map(|a| a.to_str().unwrap_or("")).collect();
     // The existing statusline script calls the agyq-capture symlink without arguments.
     let passthrough = args == ["capture", "--passthrough"];
-    if invoked.ends_with("agyq-capture")
-        || matches!(args.as_slice(), ["capture" | "_capture"])
-        || passthrough
-    {
+    if invoked.ends_with("agyq-capture") || args == ["capture"] || passthrough {
         // A bad event or unavailable cache must never interrupt status line rendering.
         let _ = capture::run(passthrough);
         return ExitCode::SUCCESS;
@@ -66,7 +62,6 @@ fn run(args: &[&str]) -> Result<ExitCode> {
         ["add", email] => add(&store, Some(email.trim()))?,
         ["purge"] | ["rm" | "remove", "--all"] => purge(&store)?,
         ["rm" | "remove", id] => remove(&store, id)?,
-        ["open"] => return Err(Command::new(store.agy()).arg0("agy").exec().into()),
         ["help" | "--help" | "-h"] => println!("{HELP}"),
         _ => {
             let options = match args {
@@ -80,14 +75,15 @@ fn run(args: &[&str]) -> Result<ExitCode> {
                 println!("{HELP}");
                 return Ok(ExitCode::from(2));
             }
-            let output = display::list(
+            let shown = display::list(
                 &store,
                 options.contains(&"--offline"),
                 options.contains(&"--remaining"),
-            )?;
-            if let Err(e) = io::stdout().lock().write_all(output.as_bytes()) {
-                if e.kind() != io::ErrorKind::BrokenPipe {
-                    return Err(e.into());
+            );
+            if let Err(e) = shown {
+                let kind = e.downcast_ref::<io::Error>().map(io::Error::kind);
+                if kind != Some(io::ErrorKind::BrokenPipe) {
+                    return Err(e);
                 }
             }
         }
@@ -96,11 +92,8 @@ fn run(args: &[&str]) -> Result<ExitCode> {
 }
 
 fn add(store: &Store, email: Option<&str>) -> Result<()> {
-    let version = if email.is_none() {
-        store.login_version()
-    } else {
-        None
-    };
+    let checked = email.is_none();
+    let version = store.login_version();
     let signed_in;
     let email = match email {
         Some(email) => email,
@@ -118,7 +111,7 @@ fn add(store: &Store, email: Option<&str>) -> Result<()> {
     let _lock = store.lock(true)?;
     let mut records = store.accounts()?;
     if let Some(i) = records.iter().position(|a| a.matches(email)) {
-        if let Some(version) = version {
+        if checked {
             store.remember(version, Some(records[i].key()));
         }
         println!("Already added as account {}  {}", i + 1, records[i].email);
@@ -132,7 +125,7 @@ fn add(store: &Store, email: Option<&str>) -> Result<()> {
         added_at: now(),
     });
     store.save(&records)?;
-    if let Some(version) = version {
+    if checked {
         store.remember(version, Some(store::key(email)));
     }
     println!("Added account {}  {email}", records.len());

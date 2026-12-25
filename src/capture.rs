@@ -5,7 +5,7 @@ use chrono::DateTime;
 use serde_json::Value;
 
 use crate::store::{
-    now, read_json, valid_bucket, valid_email, write_json, Bucket, Snapshot, Store,
+    now, read_json, valid_bucket, valid_email, write_json, Account, Bucket, Snapshot, Store,
 };
 
 fn reset_time(entry: &Value, observed: f64) -> Option<i64> {
@@ -30,20 +30,8 @@ fn remaining(entry: &Value) -> Option<String> {
         return Some(format!("{:.1}%", fraction * 100.0));
     }
     let amount = entry["remaining_amount"].as_f64().filter(|v| *v >= 0.0)?;
-    // Keep the same six significant digits as the Swift collector.
-    let mut buffer = [0u8; 48];
-    // SAFETY: the fixed format takes one double and the size matches the buffer.
-    let len = unsafe {
-        libc::snprintf(
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            c"%g units".as_ptr(),
-            amount,
-        )
-    };
-    std::str::from_utf8(buffer.get(..len as usize)?)
-        .ok()
-        .map(str::to_owned)
+    // Two decimals are plenty for a balance. Display drops trailing zeros.
+    Some(format!("{} units", (amount * 100.0).round() / 100.0))
 }
 
 fn snapshot(input: &Value, observed: f64) -> Option<Snapshot> {
@@ -132,11 +120,10 @@ pub fn run(passthrough: bool) -> Result<()> {
     }
     let _lock = store.lock(true)?;
     // Recheck membership after locking, including remove/add cycles.
-    if !store
-        .accounts()?
-        .iter()
-        .any(|a| a.matches(&new.email) && a.added_at <= observed)
-    {
+    let accounts = store.accounts()?;
+    let account = accounts.iter().find(|a| a.matches(&new.email));
+    store.doubt_active(account.map(Account::key));
+    if !account.is_some_and(|a| a.added_at <= observed) {
         return Ok(());
     }
     let path = store.snapshot_path(&new.email);

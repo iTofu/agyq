@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -256,11 +257,13 @@ fn mock_login_from_path_and_offline_mode() {
         .unwrap();
     assert!(output.status.success());
     assert!(s.list().contains(EMAIL));
-    assert!(!s.list().contains("ACTIVE"));
+    // A keyring sign-in has no token file and is still cached.
+    assert!(s.list().contains("[ACTIVE]"));
     let login = s
         .home
         .join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
     fs::write(&login, "").unwrap();
+    assert!(!s.list().contains("[ACTIVE]"));
     let output = s.command(BIN).env("PATH", &s.home).output().unwrap();
     assert!(String::from_utf8(output.stdout)
         .unwrap()
@@ -387,4 +390,144 @@ fn narrow_terminal_and_weekly_pace() {
         assert!(text.contains("95%") && text.contains("(ahead of pace)"));
         assert_eq!(text.contains('━'), width != "42");
     }
+}
+
+// Runs agyq on a real terminal and returns its output with the time of the first byte.
+fn on_terminal(s: &Sandbox, rows: u16) -> (String, Duration, Duration) {
+    let mut size = libc::winsize {
+        ws_row: rows,
+        ws_col: 120,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let (mut master, mut slave) = (0, 0);
+    let null = std::ptr::null_mut();
+    // SAFETY: openpty fills both descriptors, which are owned right below.
+    let (master, slave) = unsafe {
+        assert_eq!(
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                null,
+                null.cast(),
+                std::ptr::addr_of_mut!(size)
+            ),
+            0
+        );
+        (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
+    };
+    let start = Instant::now();
+    let mut child = s
+        .command(BIN)
+        .env("PATH", format!("{}:/usr/bin:/bin", s.home.display()))
+        .env("TERM", "xterm")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(slave)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut master = fs::File::from(master);
+    let (mut text, mut first) = (Vec::new(), None);
+    let mut buffer = [0; 4096];
+    // Linux reports an error instead of end of file once the child is gone.
+    while let Ok(size @ 1..) = master.read(&mut buffer) {
+        first.get_or_insert_with(|| start.elapsed());
+        text.extend_from_slice(&buffer[..size]);
+    }
+    assert!(child.wait().unwrap().success());
+    let text = String::from_utf8(text).unwrap();
+    (text, first.unwrap(), start.elapsed())
+}
+
+fn mock_agy(s: &Sandbox, body: &str) {
+    let mock = s.home.join("agy");
+    fs::write(&mock, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&mock, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn terminal_shows_quota_before_a_slow_sign_in_check() {
+    let s = Sandbox::new();
+    s.run(&["add", EMAIL], "");
+    s.capture(json!({"gemini-5h":{"remaining_fraction":0.25}}));
+    let slow = Duration::from_secs(1);
+
+    mock_agy(&s, "sleep 1; exit 1");
+    let (text, first, total) = on_terminal(&s, 40);
+    assert!(first < slow && total >= slow);
+    assert!(text.contains("75%") && !text.contains("ACTIVE") && !text.contains('\x1b'));
+
+    mock_agy(&s, &format!("sleep 1; echo 'Signed in as {EMAIL}'"));
+    let (text, first, total) = on_terminal(&s, 40);
+    assert!(first < slow && total >= slow);
+    // The title, account and one quota row are replaced in place.
+    let (draft, rest) = text.split_once("\x1b[3A").unwrap();
+    let (erase, full) = rest.split_once("\x1b[3A").unwrap();
+    assert_eq!(erase, "\x1b[2K\r\n".repeat(3));
+    assert!(draft.contains("75%") && !draft.contains("ACTIVE"));
+    assert!(full.contains("75%") && full.contains("[ACTIVE]"));
+
+    // The answer is cached, so the next run draws once.
+    let (text, _, total) = on_terminal(&s, 40);
+    assert!(total < slow && text.contains("[ACTIVE]") && !text.contains('\x1b'));
+
+    // A list taller than the window cannot be redrawn and must not be repeated.
+    fs::remove_file(s.cache().join("active.json")).unwrap();
+    let (text, _, _) = on_terminal(&s, 3);
+    assert_eq!(text.matches("75%").count(), 1);
+    assert!(text.contains("[ACTIVE]") && !text.contains('\x1b'));
+}
+
+#[test]
+fn an_event_from_another_account_only_asks_for_a_new_sign_in_check() {
+    let s = Sandbox::new();
+    mock_agy(&s, &format!("echo 'Signed in as {EMAIL}'"));
+    let path = s.home.clone();
+    let add = || s.command(BIN).env("PATH", &path).arg("add").output();
+    assert!(add().unwrap().status.success());
+    let quota = json!({"gemini-5h":{"remaining_fraction":0.25}});
+    s.capture(quota.clone());
+    assert!(s.list().contains("[ACTIVE]"));
+    let event = json!({"email":"bob@example.org","quota":quota}).to_string();
+    s.run(&["capture"], &event);
+    assert!(!s.list().contains("ACTIVE") && !s.list().contains("bob"));
+}
+
+#[test]
+fn setup_keeps_the_order_of_existing_settings() {
+    let s = Sandbox::new();
+    let original = r#"{
+  "zeta": 1,
+  "statusLine": {
+    "type": "command",
+    "padding": 2,
+    "command": "cat"
+  },
+  "alpha": {
+    "b": 1,
+    "a": 2
+  }
+}
+"#;
+    fs::write(&s.settings, original).unwrap();
+    s.run(&["setup"], "");
+    let installed = fs::read_to_string(&s.settings).unwrap();
+    let changed = original
+        .lines()
+        .zip(installed.lines())
+        .filter(|(a, b)| a != b);
+    assert_eq!(changed.count(), 1);
+    s.run(&["setup", "--remove"], "");
+    assert_eq!(fs::read_to_string(&s.settings).unwrap(), original);
+}
+
+#[test]
+fn large_balances_stay_readable() {
+    let s = Sandbox::new();
+    s.run(&["add", EMAIL], "");
+    s.capture(json!({"credits":{"remaining_amount":1234567},"other":{"remaining_amount":2.504}}));
+    let text = s.list();
+    assert!(text.contains("1234567 units left"), "{text}");
+    assert!(text.contains("2.5 units left"));
 }

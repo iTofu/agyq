@@ -83,7 +83,7 @@ impl Hook {
             if let Some(original) = self.previous.as_ref().and_then(|value| value.get(key)) {
                 status.insert(key.to_owned(), original.clone());
             } else {
-                status.remove(key);
+                status.shift_remove(key);
             }
         };
         restore("command");
@@ -91,7 +91,7 @@ impl Hook {
             restore("stack_with_default");
         }
         if self.previous.is_none() && status.is_empty() {
-            config.as_object_mut().unwrap().remove("statusLine");
+            config.as_object_mut().unwrap().shift_remove("statusLine");
         }
     }
 }

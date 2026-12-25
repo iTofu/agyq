@@ -1,6 +1,6 @@
 use std::env;
-use std::fmt::Write;
-use std::io::{self, IsTerminal};
+use std::fmt::Write as _;
+use std::io::{self, IsTerminal, Write};
 use std::mem::MaybeUninit;
 
 use anyhow::Result;
@@ -17,23 +17,55 @@ const LABELS: [(&str, &str); 4] = [
     ("3p-weekly", "Claude/GPT 7d"),
 ];
 
+fn window() -> Option<libc::winsize> {
+    let mut size = MaybeUninit::<libc::winsize>::zeroed();
+    // SAFETY: ioctl writes a winsize into the supplied storage on success.
+    if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, size.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    Some(unsafe { size.assume_init() }).filter(|size| size.ws_col > 0)
+}
+
 fn columns() -> usize {
-    if let Some(cols) = env::var("COLUMNS")
+    env::var("COLUMNS")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&v| v > 0)
-    {
-        return cols;
-    }
-    let mut size = MaybeUninit::<libc::winsize>::zeroed();
-    // SAFETY: ioctl writes a winsize into the supplied storage on success.
-    if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, size.as_mut_ptr()) } == 0 {
-        let width = unsafe { size.assume_init() }.ws_col;
-        if width > 0 {
-            return width as usize;
+        .or_else(|| window().map(|size| size.ws_col as usize))
+        .unwrap_or(100)
+}
+
+pub fn plain(text: &str) -> String {
+    let mut plain = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.next_if_eq(&'[').is_some() {
+            chars.find(|v| ('@'..='~').contains(v));
+        } else {
+            plain.push(c);
         }
     }
-    100
+    plain
+}
+
+// Terminal rows taken by the text, or None if it cannot be redrawn in place.
+fn redrawable(text: &str) -> Option<usize> {
+    let term = env::var("TERM").unwrap_or_default();
+    if !io::stdout().is_terminal() || matches!(term.as_str(), "" | "dumb") {
+        return None;
+    }
+    let size = window()?;
+    let rows = plain(text)
+        .lines()
+        .map(|line| line.chars().count().max(1).div_ceil(size.ws_col as usize))
+        .sum();
+    (rows < size.ws_row as usize).then_some(rows)
+}
+
+fn show(text: &str) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()
 }
 
 enum Color {
@@ -184,7 +216,7 @@ impl Display {
             text.push_str(&self.meter(left));
         } else {
             text.push_str(&" ".repeat(pad));
-            text.push_str(&bucket.0.replace(" 单位", " units"));
+            text.push_str(&bucket.0);
             text.push_str(" left");
         }
         let Some(reset) = reset else { return text };
@@ -289,6 +321,24 @@ impl Display {
             writeln!(out, "     {} {line}", c.paint(Style::Muted, branch)).unwrap();
         }
     }
+
+    fn accounts(&self, accounts: &[Account], rows: &[Row], active: Option<&str>) -> String {
+        let title = if self.remaining {
+            "Accounts (remaining):"
+        } else {
+            "Accounts:"
+        };
+        let mut out = self.color.paint(Style::Bold, title);
+        out.push('\n');
+        for (i, (account, row)) in accounts.iter().zip(rows).enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            let active = active == Some(&account.key());
+            self.account(i + 1, account, active, row, &mut out);
+        }
+        out
+    }
 }
 
 type Row = std::result::Result<Snapshot, &'static str>;
@@ -301,15 +351,14 @@ fn read_row(store: &Store, account: &Account) -> Row {
     }
 }
 
-pub fn list(store: &Store, offline: bool, remaining: bool) -> Result<String> {
+pub fn list(store: &Store, offline: bool, remaining: bool) -> Result<()> {
     let guard = store.lock(false)?;
     let accounts = store.accounts()?;
     if accounts.is_empty() {
-        return Ok("No accounts. Run agyq add or agyq add EMAIL.\n".into());
+        return Ok(show("No accounts. Run agyq add or agyq add EMAIL.\n")?);
     }
     let rows: Vec<_> = accounts.iter().map(|a| read_row(store, a)).collect();
     drop(guard);
-    let active = store.active_key(&accounts, offline);
     let columns = columns();
     let time = now();
     let has_pace = rows
@@ -328,24 +377,29 @@ pub fn list(store: &Store, offline: bool, remaining: bool) -> Result<String> {
         remaining,
         time,
     };
-    let title = if remaining {
-        "Accounts (remaining):"
-    } else {
-        "Accounts:"
-    };
-    let mut out = display.color.paint(Style::Bold, title);
-    out.push('\n');
-    for (i, (account, row)) in accounts.iter().zip(rows.iter()).enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        display.account(
-            i + 1,
-            account,
-            active.as_deref() == Some(&account.key()),
-            row,
-            &mut out,
-        );
+    let render = |active: Option<&str>| display.accounts(&accounts, &rows, active);
+    let cached = store.cached_active();
+    if offline || cached.is_some() {
+        return Ok(show(&render(cached.flatten().as_deref()))?);
     }
-    Ok(out)
+    // Asking AGY takes seconds while the quota is already here. Show it now and
+    // add the ACTIVE mark once AGY answers.
+    let draft = render(None);
+    let shown = redrawable(&draft).is_some();
+    if shown {
+        show(&draft)?;
+    }
+    let active = store.check_active(&accounts);
+    if shown && active.is_none() {
+        return Ok(());
+    }
+    let mut output = render(active.as_deref());
+    // Measure again in case the window was resized while waiting.
+    if let Some(rows) = redrawable(&draft).filter(|_| shown) {
+        // Erase row by row. Some terminals save the screen to the scrollback on
+        // ESC[J from the top row, which would leave a second copy of the list.
+        let erase = "\x1b[2K\n".repeat(rows);
+        output.insert_str(0, &format!("\x1b[{rows}A{erase}\x1b[{rows}A"));
+    }
+    Ok(show(&output)?)
 }
