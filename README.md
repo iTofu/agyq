@@ -2,7 +2,7 @@
 
 See the last known quotas for your Antigravity CLI accounts in one terminal view. Compare five-hour and weekly usage, check reset times and see which account is signed in.
 
-English | [中文](README.zh-CN.md)
+English · [中文](README.zh-CN.md)
 
 ![agyq showing usage, reset times and a weekly pace warning for three example accounts](docs/demo/agyq.png)
 

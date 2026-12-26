@@ -2,7 +2,7 @@
 
 在终端里一次查看多个 Antigravity CLI 账号的最近额度，对比 5 小时和每周用量、重置时间，并识别当前登录的账号。
 
-[English](README.md) | 中文
+[English](README.md) · 中文
 
 ![三个模拟账号的额度、重置时间和周用量进度提示](docs/demo/agyq.png)
 
